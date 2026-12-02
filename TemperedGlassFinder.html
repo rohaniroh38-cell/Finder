@@ -1,15 +1,14 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <link rel="manifest" href="manifest.json">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tempered Glass Finder</title>
 <script>
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js');
   }
 </script>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tempered Glass Finder</title>
   <style>
     body {
       font-family: Arial, sans-serif;
@@ -79,7 +78,7 @@
       border-radius: 8px;
       margin-bottom: 12px;
       font-size: 14px;
-      line-height: 1.4;
+      line-height: 1.5;
       background: #fafafa;
     }
 
@@ -87,11 +86,35 @@
       color: #111827;
     }
 
+    .match-type {
+      display: inline-block;
+      font-size: 11px;
+      padding: 3px 7px;
+      border-radius: 4px;
+      margin-bottom: 7px;
+      font-weight: bold;
+    }
+
+    .exact {
+      background: #dcfce7;
+      color: #166534;
+    }
+
+    .partial {
+      background: #dbeafe;
+      color: #1d4ed8;
+    }
+
+    .fuzzy {
+      background: #fef3c7;
+      color: #92400e;
+    }
+
     details summary {
       cursor: pointer;
       color: #2563eb;
       font-size: 13px;
-      margin-top: 5px;
+      margin-top: 7px;
     }
 
     .small {
@@ -107,157 +130,582 @@
     }
 
     @media (max-width: 600px) {
-      h1 { font-size: 20px; }
-      .container { padding: 15px; }
-      input[type="text"] { font-size: 13px; padding: 10px; }
-      button { font-size: 13px; padding: 10px 14px; }
-      .result { font-size: 13px; }
+      h1 {
+        font-size: 20px;
+      }
+
+      .container {
+        padding: 15px;
+      }
+
+      input[type="text"] {
+        font-size: 13px;
+        padding: 10px;
+      }
+
+      button {
+        font-size: 13px;
+        padding: 10px 14px;
+      }
+
+      .result {
+        font-size: 13px;
+      }
     }
   </style>
 </head>
+
 <body>
+
   <div class="container">
+
     <h1>Tempered Glass Finder 📱</h1>
+
     <p id="status">Loading data...</p>
+
     <div class="actions">
-      <input type="text" id="searchBox" placeholder="Type phone model (e.g., Redmi Note 10)" />
+      <input
+        type="text"
+        id="searchBox"
+        placeholder="Type phone model (e.g., Redmi Note 10)"
+        autocomplete="off"
+      />
+
       <button id="clearBtn">Clear</button>
     </div>
+
     <div id="results"></div>
+
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/fuse.js@6.6.2"></script>
 
   <script>
+
     let rawEntries = [];
+    let flattened = [];
     let fuse;
 
-    const sheetUrl = "https://docs.google.com/spreadsheets/d/15ABgyMm3bgzC7EVhaA3_zW_gsn8eLpAD/export?format=csv";
+    const sheetUrl =
+      "https://docs.google.com/spreadsheets/d/15ABgyMm3bgzC7EVhaA3_zW_gsn8eLpAD/export?format=csv";
+
     const proxy = "https://cors.isomorphic-git.org/";
 
+    // =====================================
+    // NORMALIZE MODEL NAME
+    // =====================================
+
+    function normalizeModel(text) {
+      return String(text)
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    // =====================================
+    // LOAD GOOGLE SHEET DATA
+    // =====================================
+
     async function loadFromGoogleSheet() {
+
       try {
+
         let res = await fetch(sheetUrl);
+
         if (!res.ok) {
           res = await fetch(proxy + sheetUrl);
         }
-        const csvText = await res.text();
-        const parsed = Papa.parse(csvText, { skipEmptyLines: true }).data;
 
-        rawEntries = [];
-        for (let i = 1; i < parsed.length; i++) {
-          const row = parsed[i];
-          if (!row || row.length < 2) continue;
-          const id = String(row[0]).trim();
-          const modelsCell = String(row[1]).trim();
-          if (!id || !modelsCell) continue;
-          const models = modelsCell.split(/[,;|]+/).map(s => s.trim()).filter(Boolean);
-          rawEntries.push({ id, models });
+        if (!res.ok) {
+          throw new Error("Unable to load Google Sheet");
         }
 
-        let flattened = [];
-        rawEntries.forEach(entry => {
-          entry.models.forEach(m => {
-            flattened.push({ model: m, id: entry.id, fullModels: entry.models });
+        const csvText = await res.text();
+
+        const parsed = Papa.parse(csvText, {
+          skipEmptyLines: true
+        }).data;
+
+        rawEntries = [];
+        flattened = [];
+
+        for (let i = 1; i < parsed.length; i++) {
+
+          const row = parsed[i];
+
+          if (!row || row.length < 2) continue;
+
+          const id = String(row[0]).trim();
+          const modelsCell = String(row[1]).trim();
+
+          if (!id || !modelsCell) continue;
+
+          const models = modelsCell
+            .split(/[,;|]+/)
+            .map(s => s.trim())
+            .filter(Boolean);
+
+          if (!models.length) continue;
+
+          rawEntries.push({
+            id,
+            models
           });
-        });
+
+          models.forEach(model => {
+
+            flattened.push({
+              model,
+              searchModel: normalizeModel(model),
+              id,
+              fullModels: models
+            });
+
+          });
+
+        }
+
+        // =====================================
+        // INITIALIZE FUZZY SEARCH
+        // =====================================
 
         fuse = new Fuse(flattened, {
-          keys: ["model"],
-          threshold: 0.4,
-          ignoreLocation: true
+
+          keys: ["searchModel"],
+
+          threshold: 0.28,
+
+          ignoreLocation: true,
+
+          minMatchCharLength: 3,
+
+          includeScore: true,
+
+          shouldSort: true
+
         });
 
         document.getElementById("status").innerText =
           `Loaded ${rawEntries.length} rows. Type a phone model to search.`;
+
+        // Search again if user typed while loading
+        const currentQuery =
+          document.getElementById("searchBox").value.trim();
+
+        if (currentQuery) {
+          searchModels(currentQuery);
+        }
+
       } catch (err) {
+
         console.error(err);
-        document.getElementById("status").innerText = "Error loading data.";
+
+        document.getElementById("status").innerText =
+          "Error loading data.";
+
       }
+
     }
 
-    function escapeRegExp(string) {
-      return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }
-
-    function highlight(text, query) {
-      if (!query) return text;
-      const escaped = escapeRegExp(query);
-      const re = new RegExp(`(${escaped})`, "gi");
-      return text.replace(re, "<mark>$1</mark>");
-    }
+    // =====================================
+    // HTML ESCAPE
+    // =====================================
 
     function escapeHtml(str) {
+
       return String(str)
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#039;");
+
     }
 
-    function searchModels(query) {
-      const resultsDiv = document.getElementById("results");
-      resultsDiv.innerHTML = "";
-      if (!query || !fuse) return;
+    // =====================================
+    // HIGHLIGHT SEARCH TEXT
+    // =====================================
 
-      const fuseResults = fuse.search(query, { limit: 500, includeScore: true });
+    function escapeRegExp(string) {
 
-      const grouped = {};
-      fuseResults.forEach(r => {
-        const item = r.item;
-        const score = typeof r.score === "number" ? r.score : 1;
-        if (!grouped[item.id]) {
-          grouped[item.id] = {
-            id: item.id,
-            matched: [item.model],
-            fullModels: item.fullModels.slice(),
-            bestScore: score
-          };
-        } else {
-          grouped[item.id].matched.push(item.model);
-          if (score < grouped[item.id].bestScore) grouped[item.id].bestScore = score;
-        }
-      });
+      return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-      const groups = Object.values(grouped).sort((a, b) => a.bestScore - b.bestScore);
+    }
 
-      if (groups.length === 0) {
-        resultsDiv.innerHTML = `<p class='small'>No matches found for "${escapeHtml(query)}"</p>`;
-        return;
+    function highlight(text, query) {
+
+      if (!query) return text;
+
+      const escaped = escapeRegExp(query);
+
+      const re = new RegExp(`(${escaped})`, "gi");
+
+      return text.replace(re, "<mark>$1</mark>");
+
+    }
+
+    // =====================================
+    // EXACT MATCH
+    // =====================================
+
+    function exactMatch(model, query) {
+
+      return model === query;
+
+    }
+
+    // =====================================
+    // PARTIAL MATCH
+    // =====================================
+
+    function partialMatch(model, query) {
+
+      if (!model || !query) return false;
+
+      const modelWords = model.split(" ");
+      const queryWords = query.split(" ");
+
+      // Complete phrase match at a word boundary
+      if (
+        model === query ||
+        model.startsWith(query + " ") ||
+        model.endsWith(" " + query) ||
+        model.includes(" " + query + " ")
+      ) {
+        return true;
       }
 
-      groups.forEach(r => {
-        const div = document.createElement("div");
-        div.className = "result";
-        div.innerHTML = `<strong>Glass ID: ${escapeHtml(r.id)}</strong><br>
-          Matched: ${r.matched.map(m => highlight(escapeHtml(m), query)).join(", ")}<br>
-          <details><summary>Show all models</summary>${r.fullModels.map(m => highlight(escapeHtml(m), query)).join("<br>")}</details>`;
-        resultsDiv.appendChild(div);
-      });
+      // All query words must exist as complete model words
+      return queryWords.every(word =>
+        modelWords.includes(word)
+      );
+
     }
+
+    // =====================================
+    // GROUP RESULTS BY GLASS ID
+    // =====================================
+
+    function groupResults(matches) {
+
+      const grouped = {};
+
+      matches.forEach(item => {
+
+        const id = item.id;
+
+        if (!grouped[id]) {
+
+          grouped[id] = {
+            id: id,
+            matched: [],
+            fullModels: item.fullModels.slice(),
+            bestScore: item.score || 0,
+            type: item.type
+          };
+
+        }
+
+        if (!grouped[id].matched.includes(item.model)) {
+          grouped[id].matched.push(item.model);
+        }
+
+        if (item.score < grouped[id].bestScore) {
+          grouped[id].bestScore = item.score;
+        }
+
+        // Exact match has priority within the same ID
+        if (item.type === "exact") {
+          grouped[id].type = "exact";
+        }
+
+      });
+
+      return Object.values(grouped).sort((a, b) => {
+
+        const priority = {
+          exact: 0,
+          partial: 1,
+          fuzzy: 2
+        };
+
+        return (
+          priority[a.type] - priority[b.type] ||
+          a.bestScore - b.bestScore
+        );
+
+      });
+
+    }
+
+    // =====================================
+    // SMART SEARCH ENGINE
+    // =====================================
+
+    function searchModels(query) {
+
+      const resultsDiv =
+        document.getElementById("results");
+
+      resultsDiv.innerHTML = "";
+
+      if (!query || !fuse) return;
+
+      const normalizedQuery = normalizeModel(query);
+
+      if (!normalizedQuery) return;
+
+      const matches = [];
+
+      // -------------------------------------
+      // STEP 1: EXACT + PARTIAL MATCH
+      // -------------------------------------
+
+      flattened.forEach(item => {
+
+        const model = item.searchModel;
+
+        if (exactMatch(model, normalizedQuery)) {
+
+          matches.push({
+            ...item,
+            type: "exact",
+            score: 0
+          });
+
+        } else if (
+          partialMatch(model, normalizedQuery)
+        ) {
+
+          matches.push({
+            ...item,
+            type: "partial",
+            score: 0.5
+          });
+
+        }
+
+      });
+
+      // -------------------------------------
+      // STEP 2: FUZZY MATCH
+      // Only when exact and partial matches
+      // are completely unavailable.
+      // -------------------------------------
+
+      let searchType = "normal";
+
+      if (matches.length === 0) {
+
+        // Avoid fuzzy matching very short queries
+        if (normalizedQuery.length < 5) {
+
+          resultsDiv.innerHTML =
+            `<p class="small">No matches found for "${escapeHtml(query)}"</p>`;
+
+          return;
+
+        }
+
+        const fuzzyResults = fuse.search(
+          normalizedQuery,
+          { limit: 500 }
+        );
+
+        fuzzyResults.forEach(result => {
+
+          const score = result.score ?? 1;
+
+          // Strict fuzzy score limit
+          if (score <= 0.20) {
+
+            matches.push({
+              ...result.item,
+              type: "fuzzy",
+              score: score
+            });
+
+          }
+
+        });
+
+        searchType = "fuzzy";
+
+      }
+
+      // -------------------------------------
+      // STEP 3: NO RESULTS
+      // -------------------------------------
+
+      if (matches.length === 0) {
+
+        resultsDiv.innerHTML =
+          `<p class="small">No matches found for "${escapeHtml(query)}"</p>`;
+
+        return;
+
+      }
+
+      // -------------------------------------
+      // STEP 4: GROUP BY GLASS ID
+      // -------------------------------------
+
+      const groups = groupResults(matches);
+
+      // -------------------------------------
+      // STEP 5: DISPLAY RESULTS
+      // -------------------------------------
+
+      groups.forEach(r => {
+
+        const div = document.createElement("div");
+
+        div.className = "result";
+
+        let badge = "";
+
+        if (r.type === "exact") {
+
+          badge =
+            `<span class="match-type exact">Exact Match</span>`;
+
+        } else if (r.type === "partial") {
+
+          badge =
+            `<span class="match-type partial">Partial Match</span>`;
+
+        } else {
+
+          badge =
+            `<span class="match-type fuzzy">Possible Spelling Match</span>`;
+
+        }
+
+        const matchedModels = r.matched
+          .map(m => {
+
+            const safeModel = escapeHtml(m);
+
+            return r.type === "fuzzy"
+              ? safeModel
+              : highlight(safeModel, query);
+
+          })
+          .join(", ");
+
+        const allModels = r.fullModels
+          .map(m => {
+
+            const safeModel = escapeHtml(m);
+
+            return highlight(safeModel, query);
+
+          })
+          .join("<br>");
+
+        div.innerHTML = `
+
+          ${badge}<br>
+
+          <strong>Glass ID: ${escapeHtml(r.id)}</strong><br>
+
+          Matched: ${matchedModels}<br>
+
+          <details>
+            <summary>Show all models</summary>
+            ${allModels}
+          </details>
+
+        `;
+
+        resultsDiv.appendChild(div);
+
+      });
+
+      // -------------------------------------
+      // STEP 6: UPDATE STATUS
+      // -------------------------------------
+
+      if (searchType === "fuzzy") {
+
+        document.getElementById("status").innerText =
+          `Showing ${groups.length} possible spelling matches.`;
+
+      } else {
+
+        document.getElementById("status").innerText =
+          `Found ${groups.length} matching Glass IDs.`;
+
+      }
+
+    }
+
+    // =====================================
+    // DEBOUNCE
+    // =====================================
 
     function debounce(fn, delay) {
+
       let timeout;
+
       return (...args) => {
+
         clearTimeout(timeout);
-        timeout = setTimeout(() => fn(...args), delay);
+
+        timeout = setTimeout(() => {
+          fn(...args);
+        }, delay);
+
       };
+
     }
 
-    const debouncedSearch = debounce(query => searchModels(query), 200);
+    const debouncedSearch = debounce(
+      query => searchModels(query),
+      200
+    );
 
-    document.getElementById("searchBox").addEventListener("input", e => {
-      debouncedSearch(e.target.value.trim());
-    });
+    // =====================================
+    // SEARCH INPUT
+    // =====================================
 
-    document.getElementById("clearBtn").addEventListener("click", () => {
-      document.getElementById("searchBox").value = "";
-      document.getElementById("results").innerHTML = "";
-    });
+    document
+      .getElementById("searchBox")
+      .addEventListener("input", e => {
+
+        debouncedSearch(e.target.value.trim());
+
+      });
+
+    // =====================================
+    // CLEAR BUTTON
+    // =====================================
+
+    document
+      .getElementById("clearBtn")
+      .addEventListener("click", () => {
+
+        document.getElementById("searchBox").value = "";
+
+        document.getElementById("results").innerHTML = "";
+
+        document.getElementById("status").innerText =
+          `Loaded ${rawEntries.length} rows. Type a phone model to search.`;
+
+        document.getElementById("searchBox").focus();
+
+      });
+
+    // =====================================
+    // START
+    // =====================================
 
     loadFromGoogleSheet();
+
   </script>
+
 </body>
 </html>
